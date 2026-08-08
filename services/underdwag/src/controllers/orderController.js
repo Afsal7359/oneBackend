@@ -40,6 +40,9 @@ export const createOrder = asyncHandler(async (req, res) => {
       price: product.price,
       quantity: qty,
       size: it.size || '',
+      // Validated against the product's own colour list so a tampered payload
+      // can't put an unstocked colour on the packing list.
+      color: (product.colors || []).includes(it.color) ? it.color : '',
     });
   }
 
