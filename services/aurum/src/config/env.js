@@ -11,10 +11,11 @@ module.exports = {
   FRONTEND_URL: process.env.FRONTEND_URL || 'http://localhost:3000',
   NODE_ENV: process.env.NODE_ENV || 'development',
 
-  // Supabase Database
-  SUPABASE_URL: process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '',
-  SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
-  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+  // MongoDB Database
+  MONGO_URI: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/aurum_spices',
+  JWT_SECRET: process.env.JWT_SECRET || 'aurum_spices_jwt_secret_change_in_prod',
+  ADMIN_EMAIL: process.env.ADMIN_EMAIL || 'admin@keyaarspices.com',
+  ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'KeyaarAdmin@2026!',
 
   // Razorpay
   RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || 'rzp_test_KeyaarSpices2026',
