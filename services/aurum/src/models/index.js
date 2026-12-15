@@ -14,6 +14,7 @@ const ProductSchema = new mongoose.Schema(
     harvest_year: String,
     aroma_notes: [String],
     imageUrl: String,
+    images: [String],
     is_featured: { type: Boolean, default: false },
     stock_status: { type: String, default: 'In Stock' },
     sizes_prices: [

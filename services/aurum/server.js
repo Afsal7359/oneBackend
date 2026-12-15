@@ -36,13 +36,13 @@ setupCors(app);
 // Request body parser with payload size limit & raw body capture for webhook HMAC verification
 app.use(
   express.json({
-    limit: '50kb',
+    limit: '5mb',
     verify: (req, res, buf) => {
       req.rawBody = buf.toString('utf8');
     },
   })
 );
-app.use(express.urlencoded({ extended: true, limit: '50kb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 // Global API Rate Limiter
 app.use('/api/', apiLimiter);
