@@ -56,7 +56,7 @@ const DEMO_PRODUCTS = [
     grade: 'Grade A+ Hand-Sorted',
     harvest_year: '2026 Reserve',
     aroma_notes: ['Camphor', 'Warm Spice', 'Sweet'],
-    imageUrl: '/images/spices/cloves.jpg',
+    imageUrl: '/images/spices/clove.jpg',
     is_featured: true,
     stock_status: 'In Stock',
     sizes_prices: [
@@ -76,7 +76,7 @@ const DEMO_PRODUCTS = [
     grade: 'Alba Grade',
     harvest_year: '2026 Reserve',
     aroma_notes: ['Floral', 'Honey', 'Warm Wood'],
-    imageUrl: '/images/spices/cinnamon.jpg',
+    imageUrl: '/images/spices/mace.jpg',
     is_featured: false,
     stock_status: 'In Stock',
     sizes_prices: [
