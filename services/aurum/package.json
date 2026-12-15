@@ -1,0 +1,30 @@
+{
+  "name": "keyaar-spices-backend",
+  "version": "1.0.0",
+  "description": "Keyaar Premium Spices - Secure Node.js & Express Payment Gateway & Order Service",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [
+    "express",
+    "razorpay",
+    "supabase",
+    "ecommerce",
+    "nodemailer",
+    "security"
+  ],
+  "author": "Keyaar Premium Spices",
+  "license": "ISC",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "nodemailer": "^6.10.0",
+    "razorpay": "^2.9.5"
+  }
+}

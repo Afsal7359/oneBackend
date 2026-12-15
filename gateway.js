@@ -31,6 +31,7 @@ const services = [
   { name: 'ezone',     prefix: '/ezone',     target: process.env.EZONE_TARGET     || 'http://localhost:9003' },
   { name: 'underdwag', prefix: '/underdwag', target: process.env.UNDERDWAG_TARGET || 'http://localhost:9004' },
   { name: 'isosmack',  prefix: '/isosmack',  target: process.env.ISOSMACK_TARGET  || 'http://localhost:9005' },
+  { name: 'aurum',     prefix: '/aurum',     target: process.env.AURUM_TARGET     || 'http://localhost:9006' },
 ];
 
 // --- Gateway's own routes (must be declared BEFORE the proxies) ---

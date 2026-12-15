@@ -69,5 +69,11 @@ module.exports = {
       cwd: svc('isosmack'),
       script: 'src/server.js',
     },
+    {
+      ...common,
+      name: 'aurum',
+      cwd: svc('aurum'),
+      script: 'server.js',
+    },
   ],
 };
