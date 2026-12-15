@@ -1,8 +1,47 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const { Product, Order, Coupon, SiteSettings, Customer, Review } = require('../models');
 const { isDbConnected } = require('../config/db');
 const { requireAdmin } = require('../middlewares/auth');
+
+// --- SIGNED CLOUDINARY UPLOAD ---
+router.post('/upload', requireAdmin, async (req, res) => {
+  try {
+    const { image, folder = 'aurum-spices' } = req.body;
+    if (!image) return res.status(400).json({ success: false, error: 'No image data provided' });
+
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+    const apiKey = process.env.CLOUDINARY_API_KEY;
+    const apiSecret = process.env.CLOUDINARY_API_SECRET;
+    if (!cloudName || !apiKey || !apiSecret) {
+      return res.status(500).json({ success: false, error: 'Cloudinary credentials not configured' });
+    }
+
+    const timestamp = Math.floor(Date.now() / 1000);
+    const sigStr = `folder=${folder}&timestamp=${timestamp}${apiSecret}`;
+    const signature = crypto.createHash('sha1').update(sigStr).digest('hex');
+
+    const form = new URLSearchParams();
+    form.append('file', image);
+    form.append('api_key', apiKey);
+    form.append('timestamp', String(timestamp));
+    form.append('folder', folder);
+    form.append('signature', signature);
+
+    const cldRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+      method: 'POST',
+      body: form,
+    });
+    const data = await cldRes.json();
+    if (!cldRes.ok || !data.secure_url) {
+      return res.status(400).json({ success: false, error: data?.error?.message || 'Cloudinary upload failed' });
+    }
+    return res.json({ success: true, url: data.secure_url });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // --- PRODUCTS ---
 router.get('/products', async (_req, res) => {
