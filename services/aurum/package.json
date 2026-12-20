@@ -1,20 +1,20 @@
 {
   "name": "keyaar-spices-backend",
   "version": "1.0.0",
-  "description": "Keyaar Premium Spices - Secure Node.js & Express Payment Gateway & Order Service",
+  "description": "Keyaar Premium Spices storefront & admin API (oneBackend aurum service)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "seed": "node src/config/seed.js"
+    "seed": "node src/config/seed.js",
+    "admin:password": "node scripts/set-admin-password.js"
   },
   "keywords": [
     "express",
     "razorpay",
-    "supabase",
+    "mongodb",
     "ecommerce",
-    "nodemailer",
-    "security"
+    "nodemailer"
   ],
   "author": "Keyaar Premium Spices",
   "license": "ISC",
@@ -27,7 +27,7 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.13.6",
-    "nodemailer": "^6.10.0",
+    "nodemailer": "^10.6.8",
     "razorpay": "^2.9.5"
   }
 }

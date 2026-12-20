@@ -1,99 +1,68 @@
 /**
- * Order API Routes
- * Order creation, confirmation email triggers, and status lookups
+ * Storefront order endpoints.
+ *
+ *   POST /api/orders          place an order (prices computed on the server)
+ *   GET  /api/orders/:id      view one order: its owner's session, or the
+ *                             X-Order-Token returned when it was placed
+ *   POST /api/orders/track    { order_id, email } -> shipment status only
  */
 const express = require('express');
 const router = express.Router();
+const { Order } = require('../models');
+const { optionalCustomer } = require('../middlewares/auth');
+const { checkoutLimiter, publicWriteLimiter } = require('../middlewares/security');
 const orderService = require('../services/orderService');
-const emailService = require('../services/emailService');
-const { paymentLimiter } = require('../middlewares/security');
+const { asyncHandler, str, email: cleanEmail } = require('../utils/validate');
 
-/**
- * POST /api/orders/create
- * Creates and persists order into Supabase, and triggers confirmation emails
- */
-router.post('/create', paymentLimiter, async (req, res, next) => {
-  try {
-    const orderData = req.body;
+router.post(
+  '/',
+  checkoutLimiter,
+  optionalCustomer,
+  asyncHandler(async (req, res) => {
+    const result = await orderService.placeOrder(req.body || {}, req.customer || null);
+    res.status(201).json({ success: true, ...result });
+  })
+);
 
-    if (!orderData || !orderData.items || orderData.items.length === 0) {
-      return res.status(400).json({ success: false, error: 'Order must contain items.' });
-    }
-
-    // Verify prices before saving
-    if (orderData.subtotal) {
-      const priceValidation = orderService.verifyCartPrices(orderData.items, orderData.subtotal);
-      if (!priceValidation.valid) {
-        return res.status(400).json({
-          success: false,
-          error: `Price validation error: ${priceValidation.reason}`,
-        });
-      }
-    }
-
-    // Persist into Supabase database
-    const created = await orderService.createOrder(orderData);
-
-    // If order is Cash On Delivery or already Paid, send confirmation emails
-    if (created.payment_method === 'cod' || created.payment_status === 'paid') {
-      emailService.sendOrderEmails(created).catch((e) => {
-        console.warn('Email dispatch warning:', e.message);
-      });
-    }
-
-    return res.status(201).json({
-      success: true,
-      order: created,
-      message: 'Order created and persisted successfully.',
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/**
- * POST /api/orders/send-confirmation
- * Explicit trigger for sending order confirmation emails
- */
-router.post('/send-confirmation', async (req, res, next) => {
-  try {
-    const { orderId, order } = req.body;
-
-    let targetOrder = order;
-    if (!targetOrder && orderId) {
-      targetOrder = await orderService.getOrder(orderId);
-    }
-
-    if (!targetOrder) {
-      return res.status(404).json({ success: false, error: 'Order not found.' });
-    }
-
-    const emailResults = await emailService.sendOrderEmails(targetOrder);
-
-    return res.json({
-      success: true,
-      message: 'Confirmation emails processed.',
-      results: emailResults,
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/**
- * GET /api/orders/:id
- * Fetches order details by Order ID
- */
-router.get('/:id', async (req, res, next) => {
-  try {
-    const order = await orderService.getOrder(req.params.id);
+router.post(
+  '/track',
+  publicWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const id = str(req.body.order_id, 40).toUpperCase();
+    const email = cleanEmail(req.body.email);
+    const order = id && email ? await Order.findOne({ id, customer_email: email }).lean() : null;
     if (!order) {
-      return res.status(404).json({ success: false, error: 'Order not found.' });
+      return res.status(404).json({ success: false, error: 'No order matches that order ID and email.' });
     }
-    return res.json({ success: true, order });
-  } catch (err) {
-    next(err);
-  }
-});
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        order_status: order.order_status,
+        payment_status: order.payment_status,
+        payment_method: order.payment_method,
+        tracking_number: order.tracking_number,
+        created_at: order.created_at,
+        total: order.total,
+        items: (order.items || []).map((i) => ({ name: i.name, size: i.size, quantity: i.quantity })),
+      },
+    });
+  })
+);
+
+router.get(
+  '/:id',
+  optionalCustomer,
+  asyncHandler(async (req, res) => {
+    const id = str(req.params.id, 40);
+    const order = await Order.findOne({ id }).lean();
+    const allowed =
+      order &&
+      ((req.customer && req.customer.email === order.customer_email) ||
+        (await orderService.hasOrderAccessToken(id, req.get('x-order-token'))));
+    if (!allowed) return res.status(404).json({ success: false, error: 'Order not found.' });
+    res.json({ success: true, data: orderService.publicOrder(order) });
+  })
+);
 
 module.exports = router;

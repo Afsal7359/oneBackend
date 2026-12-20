@@ -1,95 +1,93 @@
 /**
- * Keyaar Premium Spices - Dedicated Node.js & Express Payment & Order Backend
- *
- * Standalone Backend Service Features:
- *  - Strict Helmet Security Headers & CORS Protection
- *  - DDoS & Card Testing Rate Limiting (express-rate-limit)
- *  - Input Sanitization (XSS mitigation)
- *  - Official Razorpay Payment Gateway (Create Order, Timing-Safe HMAC verification, Webhooks)
- *  - Supabase Database Integration (Orders, Payments, Realtime status)
- *  - Automated Transactional Email Service (Luxury Customer HTML receipt + Admin alert email)
- *  - Server-side Price Tampering Verification
+ * Keyaar Premium Spices (aurum) — storefront & admin API.
+ * Reached publicly through the oneBackend gateway at /aurum/api/...
  */
 const express = require('express');
 const env = require('./src/config/env');
-const {
-  setupHelmet,
-  setupCors,
-  apiLimiter,
-  sanitizeRequest,
-} = require('./src/middlewares/security');
+require('./src/config/jwt'); // fail fast on a missing/weak JWT_SECRET
+const { setupHelmet, setupCors, apiLimiter, sanitizeRequest } = require('./src/middlewares/security');
 const { errorHandler, notFoundHandler } = require('./src/middlewares/errorHandler');
-const paymentRoutes = require('./src/routes/paymentRoutes');
-const orderRoutes = require('./src/routes/orderRoutes');
-const authRoutes = require('./src/routes/authRoutes');
-const dataRoutes = require('./src/routes/dataRoutes');
 const { connectDB, isDbConnected } = require('./src/config/db');
+const authRoutes = require('./src/routes/authRoutes');
+const customerRoutes = require('./src/routes/customerRoutes');
+const catalogRoutes = require('./src/routes/catalogRoutes');
+const orderRoutes = require('./src/routes/orderRoutes');
+const paymentRoutes = require('./src/routes/paymentRoutes');
+const adminRoutes = require('./src/routes/adminRoutes');
+const { ensureSettings } = require('./src/services/settingsService');
 const { isRazorpayConfigured } = require('./src/services/razorpayService');
+const { isSmtpConfigured } = require('./src/services/emailService');
 
 const app = express();
-app.set('trust proxy', 1);
+app.set('trust proxy', env.TRUST_PROXY);
+app.disable('x-powered-by');
 
-// 1. SECURITY & CORE MIDDLEWARES
 setupHelmet(app);
 setupCors(app);
 
-// Request body parser with payload size limit & raw body capture for webhook HMAC verification
 app.use(
   express.json({
     limit: '5mb',
-    verify: (req, res, buf) => {
-      req.rawBody = buf.toString('utf8');
+    // Razorpay webhook signatures are computed over the exact raw bytes.
+    verify: (req, _res, buf) => {
+      if (req.originalUrl.startsWith('/api/payment/webhook')) req.rawBody = buf.toString('utf8');
     },
   })
 );
-app.use(express.urlencoded({ extended: true, limit: '5mb' }));
-
-// Global API Rate Limiter
 app.use('/api/', apiLimiter);
-
-// Input Sanitization (protects against XSS injection across all endpoints)
 app.use(sanitizeRequest);
 
-// 2. HEALTH & DIAGNOSTIC ENDPOINT
-app.get('/api/health', (req, res) => {
+// Everything except health needs the database.
+app.get('/api/health', (_req, res) => {
   res.json({
-    status: 'healthy',
-    service: 'Keyaar Spices Backend Service',
-    port: env.PORT,
+    status: isDbConnected() ? 'healthy' : 'degraded',
+    service: 'aurum',
     timestamp: new Date().toISOString(),
-    environment: env.NODE_ENV,
     integrations: {
-      mongodb: isDbConnected() ? 'connected' : 'memory_fallback_active',
-      razorpay: isRazorpayConfigured ? 'live_configured' : 'sandbox_test_active',
-      smtp: Boolean(env.SMTP_HOST && env.SMTP_USER) ? 'configured' : 'dev_simulation_active',
+      mongodb: isDbConnected() ? 'connected' : 'disconnected',
+      razorpay: isRazorpayConfigured ? 'configured' : 'not_configured',
+      smtp: isSmtpConfigured ? 'configured' : 'not_configured',
     },
   });
 });
+app.use('/api', (_req, res, next) => {
+  if (isDbConnected()) return next();
+  res.status(503).json({ success: false, error: 'Service temporarily unavailable. Please try again shortly.' });
+});
 
-// 3. ROUTE MOUNTING
 app.use('/api/auth', authRoutes);
-app.use('/api/payment', paymentRoutes);
+app.use('/api/customer', customerRoutes);
+app.use('/api/admin', adminRoutes);
 app.use('/api/orders', orderRoutes);
-app.use('/api', dataRoutes);
+app.use('/api/payment', paymentRoutes);
+app.use('/api', catalogRoutes);
 
-// 4. ERROR & 404 HANDLING
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-// 5. SERVER LAUNCH
-if (require.main === module) {
-  connectDB().then(() => {
-    app.listen(env.PORT, () => {
-      console.log('==================================================');
-      console.log(`🌿 KEYAAR PREMIUM SPICES - DEDICATED BACKEND SERVER`);
-      console.log(`🚀 Server listening on: http://localhost:${env.PORT}`);
-      console.log(`🛡️  Security: Helmet, CORS, Rate-Limiting, HMAC Active`);
-      console.log(`💳 Razorpay Gateway: ${isRazorpayConfigured ? 'LIVE/PROD' : 'SANDBOX SIMULATOR'}`);
-      console.log(`📦 Database: ${isDbConnected() ? 'MONGODB CONNECTED' : 'MEMORY FALLBACK'}`);
-      console.log(`📧 Email Service: ${Boolean(env.SMTP_HOST && env.SMTP_USER) ? 'SMTP ACTIVE' : 'DEV SIMULATION'}`);
-      console.log('==================================================');
-    });
+async function start() {
+  const connected = await connectDB();
+  if (!connected && env.isProduction) {
+    console.error('[aurum] Could not connect to MongoDB; exiting so pm2 restarts the service.');
+    process.exit(1);
+  }
+  if (connected) {
+    await ensureSettings();
+    await authRoutes.ensureBootstrapAdmin();
+  }
+  if (!env.ADMIN_NOTIFICATION_EMAIL) console.warn('[aurum] ADMIN_NOTIFICATION_EMAIL is not set: admin order alerts are disabled.');
+  if (!isSmtpConfigured) console.warn('[aurum] SMTP is not configured: no emails will be delivered.');
+  if (!env.RAZORPAY_WEBHOOK_SECRET) console.warn('[aurum] RAZORPAY_WEBHOOK_SECRET is not set: webhooks will be refused.');
+
+  app.listen(env.PORT, () => {
+    console.log(
+      `[aurum] listening on :${env.PORT} | db=${connected ? 'connected' : 'DOWN'} | razorpay=${
+        isRazorpayConfigured ? 'on' : 'off'
+      } | smtp=${isSmtpConfigured ? 'on' : 'off'}`
+    );
   });
 }
+
+if (require.main === module) start();
 
 module.exports = app;

@@ -1,11 +1,5 @@
 /**
- * Security Middleware Suite for Express Backend
- * Provides:
- *  - Helmet HTTP Security Headers
- *  - CORS Origin Protection
- *  - Rate Limiting (DDoS & Brute-Force prevention)
- *  - Request Body Sanitization (XSS mitigation)
- *  - Timing-Safe HMAC Verification
+ * Security middleware: headers, CORS, rate limits and request-key sanitising.
  */
 const helmet = require('helmet');
 const cors = require('cors');
@@ -13,127 +7,97 @@ const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const env = require('../config/env');
 
-// 1. HELMET SECURITY HEADERS
 function setupHelmet(app) {
   app.use(
     helmet({
-      contentSecurityPolicy: false, // Allows cross-origin API responses to frontend
+      contentSecurityPolicy: false, // JSON API, no HTML served
       crossOriginEmbedderPolicy: false,
-      frameguard: { action: 'sameorigin' }, // Prevents clickjacking
-      noSniff: true, // Prevents MIME-type sniffing
-      xssFilter: true, // Legacy browser XSS protection
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      frameguard: { action: 'deny' },
     })
   );
 }
 
-// 2. CORS RESTRICTIONS
 function setupCors(app) {
-  const allowedOrigins = [
-    'http://localhost:3000',
-    'http://localhost:3001',
-    'http://127.0.0.1:3000',
-    'http://127.0.0.1:3001',
-    env.FRONTEND_URL,
-  ].filter(Boolean);
+  const allowed = new Set(env.FRONTEND_URLS);
+  // Allow the www / apex twin of each configured origin.
+  for (const origin of env.FRONTEND_URLS) {
+    try {
+      const u = new URL(origin);
+      const twin = u.hostname.startsWith('www.') ? u.hostname.slice(4) : `www.${u.hostname}`;
+      allowed.add(`${u.protocol}//${twin}${u.port ? `:${u.port}` : ''}`);
+    } catch {
+      /* ignore malformed entry */
+    }
+  }
+  if (!env.isProduction) {
+    ['http://localhost:3000', 'http://localhost:3001', 'http://127.0.0.1:3000'].forEach((o) => allowed.add(o));
+  }
 
   app.use(
     cors({
-      origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes(origin) || allowedOrigins.length === 0) {
-          callback(null, true);
-        } else if (env.NODE_ENV !== 'production') {
-          callback(null, true); // Dev flexible fallback
-        } else {
-          callback(new Error('Not allowed by CORS'));
-        }
-      },
-      credentials: true,
-      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-razorpay-signature'],
+      // Requests without an Origin (server-to-server, Razorpay webhooks, curl)
+      // are not subject to CORS; browsers always send one cross-origin.
+      origin: (origin, callback) => callback(null, !origin || allowed.has(origin)),
+      credentials: false,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Order-Token'],
+      maxAge: 600,
     })
   );
 }
 
-// 3. RATE LIMITERS
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200, // 200 requests per 15 min per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: 'Too many requests from this IP. Please try again after 15 minutes.',
-  },
-});
+const limiter = (windowMinutes, max, error) =>
+  rateLimit({
+    windowMs: windowMinutes * 60 * 1000,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error },
+  });
 
-const paymentLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30, // 30 payment operations per 15 min per IP (prevents card testing bots)
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: 'Too many payment requests from this IP. Please wait a few minutes before retrying.',
-  },
-});
+const apiLimiter = limiter(15, 600, 'Too many requests. Please try again in a few minutes.');
+const paymentLimiter = limiter(15, 30, 'Too many payment attempts. Please wait a few minutes before retrying.');
+const checkoutLimiter = limiter(15, 20, 'Too many orders from this network. Please wait a few minutes.');
+const loginLimiter = limiter(15, 10, 'Too many sign-in attempts. Please try again in 15 minutes.');
+const otpRequestLimiter = limiter(15, 6, 'Too many verification codes requested. Please try again in 15 minutes.');
+const otpVerifyLimiter = limiter(15, 20, 'Too many verification attempts. Please try again in 15 minutes.');
+const publicWriteLimiter = limiter(60, 20, 'Too many submissions. Please try again later.');
 
-// 4. INPUT SANITIZATION (XSS Protection)
-function sanitizeString(str) {
-  if (typeof str !== 'string') return '';
-  return str
-    .replace(/[<>]/g, '') // remove HTML tag delimiters
-    .replace(/javascript:/gi, '')
-    .replace(/on\w+=/gi, '')
-    .trim();
-}
-
-function sanitizeObject(obj) {
-  if (!obj || typeof obj !== 'object') return obj;
-  if (Array.isArray(obj)) return obj.map(sanitizeObject);
-
+/**
+ * Drops keys that could act as MongoDB operators or prototype pollution
+ * ("$where", "a.b", "__proto__"). String values are left intact: output is
+ * escaped where it is rendered (React, email templates) instead of mangling
+ * stored data.
+ */
+function stripDangerousKeys(obj, depth = 0) {
+  if (depth > 10 || !obj || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) return obj.map((v) => stripDangerousKeys(v, depth + 1));
   const clean = {};
   for (const [key, val] of Object.entries(obj)) {
+    if (key.startsWith('$') || key.includes('.')) continue;
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-    if (typeof val === 'string') {
-      clean[key] = sanitizeString(val);
-    } else if (typeof val === 'object' && val !== null) {
-      clean[key] = sanitizeObject(val);
-    } else {
-      clean[key] = val;
-    }
+    clean[key] = stripDangerousKeys(val, depth + 1);
   }
   return clean;
 }
 
-function sanitizeRequest(req, res, next) {
-  if (req.body && typeof req.body === 'object') {
-    req.body = sanitizeObject(req.body);
-  }
+function sanitizeRequest(req, _res, next) {
+  if (req.body && typeof req.body === 'object') req.body = stripDangerousKeys(req.body);
   next();
 }
 
-// 5. TIMING-SAFE HMAC VERIFICATION
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ab = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
+
 function verifyHmacSha256(payload, signature, secret) {
   if (!payload || !signature || !secret) return false;
-
-  try {
-    const expected = crypto
-      .createHmac('sha256', secret)
-      .update(payload)
-      .digest('hex');
-
-    const expectedBuffer = Buffer.from(expected, 'utf8');
-    const signatureBuffer = Buffer.from(signature, 'utf8');
-
-    if (expectedBuffer.length !== signatureBuffer.length) {
-      return false;
-    }
-
-    return crypto.timingSafeEqual(expectedBuffer, signatureBuffer);
-  } catch (err) {
-    console.error('HMAC Verification Error:', err);
-    return false;
-  }
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  return timingSafeEqualHex(expected, signature);
 }
 
 module.exports = {
@@ -141,6 +105,12 @@ module.exports = {
   setupCors,
   apiLimiter,
   paymentLimiter,
+  checkoutLimiter,
+  loginLimiter,
+  otpRequestLimiter,
+  otpVerifyLimiter,
+  publicWriteLimiter,
   sanitizeRequest,
+  timingSafeEqualHex,
   verifyHmacSha256,
 };

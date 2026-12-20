@@ -1,200 +1,84 @@
 /**
- * Payment API Routes
- * Razorpay order creation, HMAC signature verification, and webhooks
+ * Razorpay payment confirmation.
+ *
+ *   POST /api/payment/verify   called by the checkout page after Razorpay's
+ *                              handler fires. Needs a valid signature *and*
+ *                              the razorpay_order_id stored on our order.
+ *   POST /api/payment/webhook  Razorpay server-to-server events (backup path
+ *                              for when the browser closes before /verify).
  */
 const express = require('express');
 const router = express.Router();
-const razorpayService = require('../services/razorpayService');
-const orderService = require('../services/orderService');
-const emailService = require('../services/emailService');
+const env = require('../config/env');
+const { Order } = require('../models');
 const { paymentLimiter } = require('../middlewares/security');
+const razorpay = require('../services/razorpayService');
+const orderService = require('../services/orderService');
+const { asyncHandler, str, HttpError } = require('../utils/validate');
 
-/**
- * POST /api/payment/create-order
- * Generates official or sandbox Razorpay order with server-side pricing validation
- */
-router.post('/create-order', paymentLimiter, async (req, res, next) => {
-  try {
-    const { amount, receipt, customer, items, subtotal } = req.body;
+router.post(
+  '/verify',
+  paymentLimiter,
+  asyncHandler(async (req, res) => {
+    const order_id = str(req.body.order_id, 40);
+    const razorpay_order_id = str(req.body.razorpay_order_id, 80);
+    const razorpay_payment_id = str(req.body.razorpay_payment_id, 80);
+    const razorpay_signature = str(req.body.razorpay_signature, 200);
+    const accessToken = str(req.body.access_token, 128);
 
-    if (!amount || Number(amount) <= 0) {
-      return res.status(400).json({ success: false, error: 'Positive order amount is required.' });
+    const order = await Order.findOne({ id: order_id }).lean();
+    if (!order || !(await orderService.hasOrderAccessToken(order_id, accessToken))) {
+      throw new HttpError(404, 'Order not found.');
+    }
+    if (!order.razorpay_order_id || order.razorpay_order_id !== razorpay_order_id) {
+      throw new HttpError(400, 'Payment does not belong to this order.');
+    }
+    if (!razorpay.verifyPaymentSignature({ razorpay_order_id, razorpay_payment_id, razorpay_signature })) {
+      console.warn(`[payment] Rejected forged/invalid signature for order ${order_id}`);
+      throw new HttpError(400, 'Payment could not be verified. If money was deducted, contact us with your order ID.');
     }
 
-    // Server-side price tampering check
-    if (items && Array.isArray(items) && items.length > 0 && subtotal) {
-      const priceCheck = orderService.verifyCartPrices(items, subtotal);
-      if (!priceCheck.valid) {
-        console.warn(`[Security Alert] Price tampering detected: ${priceCheck.reason}`);
-        return res.status(400).json({
-          success: false,
-          error: 'Security price validation failed. Cart totals do not match catalog.',
-        });
-      }
-    }
+    const confirmed = await orderService.confirmOrder(order_id, { razorpay_payment_id });
+    const customer_token = await orderService.takePendingSession(order_id);
+    res.json({ success: true, verified: true, order: orderService.publicOrder(confirmed), customer_token });
+  })
+);
 
-    const orderResponse = await razorpayService.createOrder({
-      amount: Number(amount),
-      receipt: receipt || `KYR-${Date.now()}`,
-      customer: customer || {},
-    });
-
-    return res.status(200).json(orderResponse);
-  } catch (err) {
-    next(err);
-  }
-});
-
-/**
- * POST /api/payment/verify
- * Cryptographically verifies payment signature & persists paid status & sends emails
- */
-router.post('/verify', paymentLimiter, async (req, res, next) => {
-  try {
-    const {
-      razorpay_order_id,
-      razorpay_payment_id,
-      razorpay_signature,
-      order_id,
-      order_data,
-    } = req.body;
-
-    const verification = razorpayService.verifyPayment({
-      razorpay_order_id,
-      razorpay_payment_id,
-      razorpay_signature,
-    });
-
-    if (!verification.verified) {
-      return res.status(400).json({
-        success: false,
-        verified: false,
-        error: 'Invalid or forged payment signature. Payment rejected.',
-      });
-    }
-
-    const activeOrderId = order_id || order_data?.id;
-
-    // 1. Update existing or create new order in DB
-    let targetOrder = null;
-    if (activeOrderId) {
-      const existing = await orderService.getOrder(activeOrderId);
-      if (existing) {
-        targetOrder = await orderService.updateOrderPayment(
-          activeOrderId,
-          razorpay_payment_id,
-          'paid',
-          razorpay_order_id
-        );
-      } else if (order_data) {
-        targetOrder = await orderService.createOrder({
-          ...order_data,
-          id: activeOrderId,
-          payment_status: 'paid',
-          razorpay_order_id,
-          razorpay_payment_id,
-          order_status: 'Processing',
-        });
-      }
-    } else if (order_data) {
-      targetOrder = await orderService.createOrder({
-        ...order_data,
-        payment_status: 'paid',
-        razorpay_order_id,
-        razorpay_payment_id,
-        order_status: 'Processing',
-      });
-    }
-
-    // Merge any additional fields from order_data
-    if (order_data) {
-      targetOrder = { ...order_data, ...(targetOrder || {}) };
-    }
-
-    // 2. Dispatch automated customer & admin confirmation emails
-    if (targetOrder) {
-      emailService.sendOrderEmails(targetOrder).catch((err) => {
-        console.warn('[Email Warning] Background email error:', err.message);
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      verified: true,
-      orderId: activeOrderId,
-      paymentId: razorpay_payment_id,
-      message: 'Payment verified and order confirmed successfully.',
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/**
- * POST /api/payment/webhook
- * Listens for Razorpay asynchronous payment events
- */
 router.post('/webhook', async (req, res) => {
   try {
-    const signature = req.headers['x-razorpay-signature'];
-    const rawBody = req.rawBody || JSON.stringify(req.body);
-
-    if (process.env.RAZORPAY_WEBHOOK_SECRET) {
-      if (!signature) {
-        console.warn('[Razorpay Webhook] Missing x-razorpay-signature header');
-        return res.status(400).json({ error: 'Missing x-razorpay-signature header.' });
-      }
-      const isValid = razorpayService.verifyWebhook(rawBody, signature);
-      if (!isValid) {
-        console.warn('[Razorpay Webhook] Invalid cryptographic signature rejected.');
-        return res.status(400).json({ error: 'Invalid webhook signature.' });
-      }
+    if (!env.RAZORPAY_WEBHOOK_SECRET) {
+      console.error('[webhook] RAZORPAY_WEBHOOK_SECRET is not set; refusing unsigned webhook.');
+      return res.status(503).json({ error: 'Webhook not configured.' });
+    }
+    const signature = req.get('x-razorpay-signature');
+    if (!req.rawBody || !razorpay.verifyWebhookSignature(req.rawBody, signature)) {
+      console.warn('[webhook] Invalid Razorpay signature rejected.');
+      return res.status(400).json({ error: 'Invalid signature.' });
     }
 
-    const event = req.body.event;
-    const payload = req.body.payload;
+    const { event, payload } = req.body || {};
+    const payment = payload?.payment?.entity;
+    const rzpOrderId = payload?.order?.entity?.id || payment?.order_id;
+    if (!rzpOrderId) return res.json({ status: 'ignored' });
 
-    console.log(`[Razorpay Webhook Event] ${event} received at ${new Date().toISOString()}`);
+    const order = await Order.findOne({ razorpay_order_id: String(rzpOrderId) }).lean();
+    if (!order) return res.json({ status: 'unknown_order' });
 
     if (event === 'payment.captured' || event === 'order.paid') {
-      const paymentEntity = payload.payment?.entity;
-      const orderEntity = payload.order?.entity;
-      const rzpOrderId = orderEntity?.id || paymentEntity?.order_id;
-      const receipt = orderEntity?.receipt || paymentEntity?.notes?.receipt;
-      const paymentId = paymentEntity?.id;
-
-      const targetLookup = receipt || rzpOrderId;
-      if (targetLookup) {
-        const updatedOrder = await orderService.updateOrderPayment(
-          targetLookup,
-          paymentId,
-          'paid',
-          rzpOrderId
-        );
-
-        if (updatedOrder) {
-          console.log(`[Razorpay Webhook] Order ${updatedOrder.id} successfully marked as PAID`);
-          emailService.sendOrderEmails(updatedOrder).catch((err) => {
-            console.warn('[Email Warning] Webhook background email error:', err.message);
-          });
-        }
+      // Amount check: the captured amount must match what we charged.
+      if (payment && Number(payment.amount) !== Math.round(Number(order.total) * 100)) {
+        console.error(`[webhook] Amount mismatch on ${order.id}: got ${payment.amount}, expected ${order.total * 100}`);
+        return res.json({ status: 'amount_mismatch' });
       }
+      await orderService.confirmOrder(order.id, { razorpay_payment_id: payment?.id || order.razorpay_payment_id });
+      console.log(`[webhook] ${event}: order ${order.id} confirmed`);
     } else if (event === 'payment.failed') {
-      const paymentEntity = payload.payment?.entity;
-      const rzpOrderId = paymentEntity?.order_id;
-      const receipt = paymentEntity?.notes?.receipt;
-      const paymentId = paymentEntity?.id;
-
-      if (receipt || rzpOrderId) {
-        await orderService.updateOrderPayment(receipt || rzpOrderId, paymentId, 'failed', rzpOrderId);
-        console.log(`[Razorpay Webhook] Order ${receipt || rzpOrderId} marked as PAYMENT FAILED`);
-      }
+      await orderService.markPaymentFailed(order.id, payment?.id);
     }
-
-    return res.status(200).json({ status: 'ok', event, received: true });
+    return res.json({ status: 'ok' });
   } catch (err) {
-    console.error('Webhook processing error:', err);
-    return res.status(500).json({ error: 'Webhook processing error', details: err.message });
+    console.error('[webhook] processing error:', err);
+    return res.status(500).json({ error: 'Webhook processing error' });
   }
 });
 
