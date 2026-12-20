@@ -16,7 +16,7 @@ const paymentRoutes = require('./src/routes/paymentRoutes');
 const adminRoutes = require('./src/routes/adminRoutes');
 const { ensureSettings } = require('./src/services/settingsService');
 const { isRazorpayConfigured } = require('./src/services/razorpayService');
-const { isSmtpConfigured } = require('./src/services/emailService');
+const { isSmtpConfigured, verifySmtp } = require('./src/services/emailService');
 
 const app = express();
 app.set('trust proxy', env.TRUST_PROXY);
@@ -77,6 +77,14 @@ async function start() {
   }
   if (!env.ADMIN_NOTIFICATION_EMAIL) console.warn('[aurum] ADMIN_NOTIFICATION_EMAIL is not set: admin order alerts are disabled.');
   if (!isSmtpConfigured) console.warn('[aurum] SMTP is not configured: no emails will be delivered.');
+  else {
+    // Check the mail login once at boot so a bad .env shows up in `pm2 logs aurum`.
+    verifySmtp().then((r) =>
+      r.ok
+        ? console.log(`[aurum] SMTP ready (${env.SMTP_HOST}:${env.SMTP_PORT} as ${env.SMTP_USER})`)
+        : console.error(`[aurum] SMTP NOT WORKING: ${r.error}`)
+    );
+  }
   if (!env.RAZORPAY_WEBHOOK_SECRET) console.warn('[aurum] RAZORPAY_WEBHOOK_SECRET is not set: webhooks will be refused.');
 
   app.listen(env.PORT, () => {

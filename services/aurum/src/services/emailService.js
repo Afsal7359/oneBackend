@@ -36,7 +36,31 @@ async function deliver({ to, subject, html, text, replyTo }) {
     console.log(`[email:dev] to=${to} subject="${subject}"\n${text || ''}`);
     return { messageId: `dev-${Date.now()}` };
   }
-  return transporter.sendMail({ from: env.SMTP_FROM, to, subject, html, text, replyTo });
+  try {
+    return await transporter.sendMail({ from: env.SMTP_FROM, to, subject, html, text, replyTo });
+  } catch (err) {
+    throw new Error(explainSmtpError(err));
+  }
+}
+
+// Turns low-level network errors into something the admin can act on.
+function explainSmtpError(err) {
+  const where = `${env.SMTP_HOST}:${env.SMTP_PORT}`;
+  switch (err.code) {
+    case 'EDNS':
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+      return `Cannot find mail server "${env.SMTP_HOST}". Check SMTP_HOST in the server .env (for Gmail use smtp.gmail.com) and that the server has working DNS.`;
+    case 'ETIMEDOUT':
+    case 'ECONNREFUSED':
+    case 'ESOCKET':
+    case 'ECONNECTION':
+      return `Cannot connect to ${where}. The hosting provider may block outgoing mail ports; try SMTP_PORT=465, or ask them to open port ${env.SMTP_PORT}.`;
+    case 'EAUTH':
+      return `Login to ${env.SMTP_HOST} failed for ${env.SMTP_USER}. For Gmail, SMTP_PASS must be a 16-letter App Password (Google Account → Security → App passwords), not the normal password.`;
+    default:
+      return err.message;
+  }
 }
 
 async function verifySmtp() {
@@ -45,7 +69,7 @@ async function verifySmtp() {
     await transporter.verify();
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: explainSmtpError(err) };
   }
 }
 
@@ -98,6 +122,7 @@ function buildCustomerHtml(order) {
   <tr><td style="padding:15px 30px;">
     <table width="100%" cellspacing="0" cellpadding="0" style="background:#0e2618;border:1px solid #224c30;border-radius:12px;padding:16px;">
       ${row('Order reference:', `<strong style="color:#ecd897;">#${e(order.id)}</strong>`)}
+      ${row('Courier:', e(order.courier || order.shipping_method?.name || 'Assigned on dispatch'))}
       ${row('Tracking:', e(order.tracking_number || 'Generated on dispatch'))}
       ${row('Payment method:', order.payment_method === 'cod' ? 'Cash on Delivery' : 'Razorpay (online)')}
       ${row(
@@ -120,7 +145,7 @@ function buildCustomerHtml(order) {
     <table width="100%" cellspacing="0" cellpadding="0" style="margin-top:12px;border-top:1px solid #244d32;padding-top:12px;">
       ${row('Subtotal:', inr(order.subtotal))}
       ${order.discount > 0 ? row(`Coupon${order.coupon_code ? ` (${e(order.coupon_code)})` : ''}:`, `-${inr(order.discount)}`, '#9ee0a8') : ''}
-      ${row('Shipping:', order.shipping_fee > 0 ? inr(order.shipping_fee) : 'FREE')}
+      ${row(`Shipping${order.shipping_method?.name ? ` (${e(order.shipping_method.name)})` : ''}:`, order.shipping_fee > 0 ? inr(order.shipping_fee) : 'FREE')}
       ${order.tax > 0 ? row('GST:', inr(order.tax)) : ''}
       <tr>
         <td style="padding:12px;font-size:16px;color:#ffffff;font-weight:700;border-top:1px solid #2b573a;">Total:</td>
@@ -169,6 +194,7 @@ function buildAdminHtml(order) {
       ${tr('Payment', `${e((order.payment_method || '').toUpperCase())} — <strong>${e((order.payment_status || '').toUpperCase())}</strong>`)}
       ${order.razorpay_payment_id ? tr('Razorpay payment', `<code>${e(order.razorpay_payment_id)}</code>`) : ''}
       ${order.coupon_code ? tr('Coupon', `${e(order.coupon_code)} (−${inr(order.discount)})`) : ''}
+      ${tr('Delivery', `${e(order.shipping_method?.name || 'Standard')}${order.shipping_method?.eta ? ` · ${e(order.shipping_method.eta)}` : ''} — ${order.shipping_fee > 0 ? inr(order.shipping_fee) : 'FREE'}`)}
       ${tr('Ship to', e(formatAddress(order.shipping_address)))}
     </table>
     <div style="background:#f8faf9;border-left:4px solid #0f2717;padding:14px;">
@@ -186,6 +212,7 @@ function orderText(order) {
     `Customer: ${order.customer_name} <${order.customer_email}> ${order.customer_phone || ''}`,
     ...lines,
     `Total: ${inr(order.total)} (${order.payment_method}, ${order.payment_status})`,
+    `Delivery: ${order.shipping_method?.name || 'Standard'} (${order.shipping_fee > 0 ? inr(order.shipping_fee) : 'FREE'})`,
     `Ship to: ${formatAddress(order.shipping_address)}`,
   ].join('\n');
 }

@@ -6,7 +6,7 @@
  * defaults only fill keys that were added to the schema later.
  */
 const { SiteSettings } = require('../models');
-const { str, num, bool, url } = require('../utils/validate');
+const { str, num, bool, url, slugify } = require('../utils/validate');
 
 const DEFAULTS = {
   announcement_bar: 'Complimentary Nitrogen-Shield Freshness Pouch on all orders across India',
@@ -14,6 +14,13 @@ const DEFAULTS = {
   shipping_fee: 99,
   tax_rate: 5,
   cod_enabled: true,
+  // Shipping & couriers (admin → Content → Shipping & Couriers).
+  // shipping_enabled=false makes every order ship free.
+  shipping_enabled: true,
+  shipping_options: [
+    { id: 'standard', name: 'Standard Delivery', eta: '4–7 business days', fee: 99, free_above: 999, enabled: true },
+    { id: 'express', name: 'Express Courier', eta: '2–3 business days', fee: 199, free_above: 0, enabled: false },
+  ],
   hero_badge: 'Direct Terroir Sourcing • Kerala, India',
   hero_title: 'Single-Origin Whole Spices, Graded by Hand & Sealed Fresh',
   hero_subtitle:
@@ -50,7 +57,32 @@ const NUMBER_KEYS = {
   shipping_fee: { min: 0, max: 1e5 },
   tax_rate: { min: 0, max: 50 },
 };
-const BOOL_KEYS = new Set(['cod_enabled']);
+const BOOL_KEYS = new Set(['cod_enabled', 'shipping_enabled']);
+const MAX_SHIPPING_OPTIONS = 10;
+
+/** Cleans the admin's courier list: known fields only, unique ids, sane amounts. */
+function sanitizeShippingOptions(list) {
+  if (!Array.isArray(list)) return DEFAULTS.shipping_options;
+  const seen = new Set();
+  const out = [];
+  for (const raw of list.slice(0, MAX_SHIPPING_OPTIONS)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const name = str(raw.name, 60);
+    if (!name) continue;
+    let id = slugify(str(raw.id, 40) || name).slice(0, 40) || 'option';
+    while (seen.has(id)) id = `${id}-${out.length + 1}`;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      eta: str(raw.eta, 60),
+      fee: num(raw.fee, { min: 0, max: 1e5, fallback: 0 }),
+      free_above: num(raw.free_above, { min: 0, max: 1e6, fallback: 0 }),
+      enabled: bool(raw.enabled, true),
+    });
+  }
+  return out;
+}
 
 /** Builds a clean settings object from untrusted input: known keys only. */
 function sanitizeSettings(input) {
@@ -58,7 +90,8 @@ function sanitizeSettings(input) {
   const src = input && typeof input === 'object' ? input : {};
   for (const key of Object.keys(DEFAULTS)) {
     if (!(key in src)) continue;
-    if (IMAGE_KEYS.has(key)) out[key] = url(src[key]);
+    if (key === 'shipping_options') out[key] = sanitizeShippingOptions(src[key]);
+    else if (IMAGE_KEYS.has(key)) out[key] = url(src[key]);
     else if (NUMBER_KEYS[key]) out[key] = num(src[key], { ...NUMBER_KEYS[key], fallback: DEFAULTS[key] });
     else if (BOOL_KEYS.has(key)) out[key] = bool(src[key], DEFAULTS[key]);
     else out[key] = str(src[key], 2000);
@@ -75,7 +108,18 @@ async function ensureSettings() {
 
 async function getSettings() {
   const doc = await SiteSettings.findOne({ key: 'default' }).lean();
-  return { ...DEFAULTS, ...sanitizeSettings(doc?.data || {}) };
+  const stored = doc?.data || {};
+  const settings = { ...DEFAULTS, ...sanitizeSettings(stored) };
+  // Stores saved before couriers existed: keep their flat fee / free-above
+  // amounts as the "Standard Delivery" option instead of the defaults.
+  if (!Array.isArray(stored.shipping_options)) {
+    settings.shipping_options = DEFAULTS.shipping_options.map((o) =>
+      o.id === 'standard'
+        ? { ...o, fee: settings.shipping_fee, free_above: settings.free_shipping_threshold }
+        : { ...o }
+    );
+  }
+  return settings;
 }
 
 async function updateSettings(input) {
@@ -85,4 +129,4 @@ async function updateSettings(input) {
   return next;
 }
 
-module.exports = { DEFAULTS, ensureSettings, getSettings, updateSettings, sanitizeSettings };
+module.exports = { DEFAULTS, ensureSettings, getSettings, updateSettings, sanitizeSettings, sanitizeShippingOptions };

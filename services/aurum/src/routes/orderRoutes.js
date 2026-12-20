@@ -42,6 +42,7 @@ router.post(
         payment_status: order.payment_status,
         payment_method: order.payment_method,
         tracking_number: order.tracking_number,
+        courier: order.courier || order.shipping_method?.name || '',
         created_at: order.created_at,
         total: order.total,
         items: (order.items || []).map((i) => ({ name: i.name, size: i.size, quantity: i.quantity })),

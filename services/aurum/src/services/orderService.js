@@ -105,7 +105,7 @@ async function placeOrder(body, sessionCustomer) {
     throw new HttpError(503, 'Online payment is not available right now. Please choose Cash on Delivery.');
   }
 
-  const priced = await priceCart(body.items, body.coupon_code, settings);
+  const priced = await priceCart(body.items, body.coupon_code, settings, body.shipping_option_id);
   const { customer, isNew, signedIn } = await linkCustomer(
     { email: customerEmail, name: customerName, phone: customerPhone, shipping_address },
     sessionCustomer
@@ -202,6 +202,7 @@ async function confirmOrder(orderId, payment) {
       { arrayFilters: [{ 'opt.size': item.size, 'opt.stock': { $type: 'number' } }] }
     ).catch((err) => console.error(`[order] stock update failed for ${item.productId}:`, err.message));
   }
+  require('../utils/catalogCache').clear(); // stock changed
   if (claimed.coupon_code) {
     await Coupon.updateOne({ code: claimed.coupon_code }, { $inc: { usage_count: 1 } }).catch(() => {});
   }

@@ -6,9 +6,10 @@ const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
 const env = require('../config/env');
-const { Product, Order, Coupon, Customer, Review } = require('../models');
+const { Product, Order, Coupon, Customer, Review, Media } = require('../models');
 const { requireAdmin } = require('../middlewares/auth');
-const { updateSettings } = require('../services/settingsService');
+const { updateSettings, getSettings } = require('../services/settingsService');
+const catalogCache = require('../utils/catalogCache');
 const emailService = require('../services/emailService');
 const { publicOrder } = require('../services/orderService');
 const { refreshProductRating } = require('./catalogRoutes');
@@ -16,6 +17,12 @@ const v = require('../utils/validate');
 const { asyncHandler, HttpError } = v;
 
 router.use(requireAdmin);
+
+// Any admin change may touch what the storefront shows: drop cached catalog reads.
+router.use((req, res, next) => {
+  if (req.method !== 'GET') res.on('finish', () => catalogCache.clear());
+  next();
+});
 
 const strip = ({ _id, __v, ...rest }) => rest;
 const STOCK_STATUSES = ['In Stock', 'Limited Reserve', 'Low Stock', 'Out of Stock', 'Pre-Order'];
@@ -146,6 +153,7 @@ router.patch(
       set.payment_status = req.body.payment_status;
     }
     if ('tracking_number' in req.body) set.tracking_number = v.str(req.body.tracking_number, 80);
+    if ('courier' in req.body) set.courier = v.str(req.body.courier, 60);
     if (!Object.keys(set).length) throw new HttpError(400, 'Nothing to update.');
 
     const data = await Order.findOneAndUpdate({ id: v.str(req.params.id, 40) }, { $set: set }, { new: true }).lean();
@@ -314,7 +322,7 @@ router.post(
     try {
       await emailService.sendTestEmail(env.ADMIN_NOTIFICATION_EMAIL);
     } catch (err) {
-      throw new HttpError(502, `Mail server rejected the message: ${err.message}`);
+      throw new HttpError(502, `Email not sent: ${err.message}`);
     }
     res.json({ success: true, message: `Test email sent to ${env.ADMIN_NOTIFICATION_EMAIL}.` });
   })
@@ -346,7 +354,57 @@ router.post(
     if (!cldRes.ok || !data.secure_url) {
       throw new HttpError(502, data?.error?.message || 'Image upload failed.');
     }
+    await Media.updateOne(
+      { url: data.secure_url },
+      { $setOnInsert: { url: data.secure_url, width: data.width, height: data.height, bytes: data.bytes } },
+      { upsert: true }
+    );
     res.json({ success: true, url: data.secure_url });
+  })
+);
+
+// ---------------- MEDIA LIBRARY ----------------
+// Every image the admin can reuse: uploads, images already on products, and
+// storefront (hero / sensory) images. Newest uploads first.
+router.get(
+  '/media',
+  asyncHandler(async (_req, res) => {
+    const [uploads, products, settings] = await Promise.all([
+      Media.find().sort({ created_at: -1 }).limit(500).lean(),
+      Product.find().select('name images imageUrl').lean(),
+      getSettings(),
+    ]);
+
+    const items = new Map();
+    const add = (url, source, label, created_at) => {
+      if (!url || typeof url !== 'string') return;
+      const existing = items.get(url);
+      if (existing) {
+        if (label && !existing.used_by.includes(label)) existing.used_by.push(label);
+        return;
+      }
+      items.set(url, { url, source, used_by: label ? [label] : [], created_at });
+    };
+
+    for (const m of uploads) add(m.url, 'upload', null, m.created_at);
+    for (const p of products) {
+      for (const url of [...(p.images || []), p.imageUrl]) add(url, 'product', p.name);
+    }
+    for (const key of ['hero_image', 'sensory_image_1', 'sensory_image_2', 'sensory_image_3']) {
+      add(settings[key], 'site', 'Homepage');
+    }
+    res.json({ success: true, data: [...items.values()] });
+  })
+);
+
+// Removes an upload from the library list (the file stays on Cloudinary and
+// any product still using it keeps working).
+router.delete(
+  '/media',
+  asyncHandler(async (req, res) => {
+    const url = v.str(req.query.url, 1000);
+    await Media.deleteOne({ url });
+    res.json({ success: true });
   })
 );
 

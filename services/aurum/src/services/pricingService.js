@@ -28,11 +28,31 @@ async function evaluateCoupon(code, subtotal) {
 }
 
 /**
+ * Picks the delivery option and its charge. Shipping switched off → free.
+ * Mirrors lib/shipping.ts in the storefront.
+ */
+function resolveShipping(settings, optionId, subtotal) {
+  const options = (settings.shipping_options || []).filter((o) => o.enabled);
+  if (settings.shipping_enabled === false || options.length === 0) {
+    return { shipping_fee: 0, shipping_method: { id: 'free', name: 'Free Shipping', eta: '' } };
+  }
+  const wanted = str(optionId, 40);
+  const option = wanted ? options.find((o) => o.id === wanted) : options[0];
+  if (!option) throw new HttpError(400, 'That delivery option is no longer available. Please choose another.');
+  const free = subtotal === 0 || (Number(option.free_above) > 0 && subtotal >= Number(option.free_above));
+  return {
+    shipping_fee: free ? 0 : round2(Number(option.fee) || 0),
+    shipping_method: { id: option.id, name: option.name, eta: option.eta || '' },
+  };
+}
+
+/**
  * @param {Array<{productId?:string, slug?:string, size:string, quantity:number}>} rawItems
  * @param {string} couponCode
  * @param {object} settings  from settingsService.getSettings()
+ * @param {string} [shippingOptionId]  courier chosen at checkout (default: first enabled)
  */
-async function priceCart(rawItems, couponCode, settings) {
+async function priceCart(rawItems, couponCode, settings, shippingOptionId) {
   if (!Array.isArray(rawItems) || rawItems.length === 0) {
     throw new HttpError(400, 'Your basket is empty.');
   }
@@ -86,13 +106,22 @@ async function priceCart(rawItems, couponCode, settings) {
   const { coupon, discount, error: couponError } = await evaluateCoupon(couponCode, subtotal);
   if (couponError) throw new HttpError(400, couponError);
 
-  const threshold = Number(settings.free_shipping_threshold) || 0;
-  const shipping_fee = subtotal === 0 || subtotal >= threshold ? 0 : Number(settings.shipping_fee) || 0;
+  const { shipping_fee, shipping_method } = resolveShipping(settings, shippingOptionId, subtotal);
   const taxable = Math.max(0, subtotal - discount);
   const tax = round2((taxable * (Number(settings.tax_rate) || 0)) / 100);
   const total = round2(taxable + tax + shipping_fee);
 
-  return { items, subtotal, discount, coupon_code: coupon?.code || undefined, shipping_fee, tax, total };
+  return {
+    items,
+    subtotal,
+    discount,
+    coupon_code: coupon?.code || undefined,
+    shipping_fee,
+    shipping_method,
+    courier: shipping_method.id === 'free' ? '' : shipping_method.name,
+    tax,
+    total,
+  };
 }
 
-module.exports = { priceCart, evaluateCoupon };
+module.exports = { priceCart, evaluateCoupon, resolveShipping };

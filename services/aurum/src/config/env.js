@@ -11,6 +11,22 @@ require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const isProduction = NODE_ENV === 'production';
 
+// Accept the shorthand people often type ("gmail", "gmail.com", "outlook")
+// and turn it into the real SMTP server name.
+function normalizeSmtpHost(value) {
+  const host = String(value || '').trim().toLowerCase().replace(/^smtps?:\/\//, '').replace(/[/:].*$/, '');
+  const aliases = {
+    gmail: 'smtp.gmail.com',
+    'gmail.com': 'smtp.gmail.com',
+    googlemail: 'smtp.gmail.com',
+    'googlemail.com': 'smtp.gmail.com',
+    outlook: 'smtp-mail.outlook.com',
+    'outlook.com': 'smtp-mail.outlook.com',
+    hotmail: 'smtp-mail.outlook.com',
+  };
+  return aliases[host] || host;
+}
+
 // Comma-separated list, e.g. "https://keyaarpremiumspices.com,https://www.keyaarpremiumspices.com"
 const FRONTEND_URLS = (process.env.FRONTEND_URL || 'http://localhost:3000')
   .split(',')
@@ -37,10 +53,13 @@ module.exports = {
   RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET || '',
   RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET || '',
 
-  SMTP_HOST: process.env.SMTP_HOST || '',
+  SMTP_HOST: normalizeSmtpHost(process.env.SMTP_HOST || process.env.SMTP_SERVICE),
   SMTP_PORT: parseInt(process.env.SMTP_PORT || '587', 10),
-  SMTP_USER: process.env.SMTP_USER || '',
-  SMTP_PASS: process.env.SMTP_PASS || '',
+  SMTP_USER: (process.env.SMTP_USER || '').trim(),
+  // Gmail shows app passwords as "abcd efgh ijkl mnop"; the spaces are not part of it.
+  SMTP_PASS: /gmail|googlemail/i.test(process.env.SMTP_HOST || process.env.SMTP_SERVICE || '')
+    ? (process.env.SMTP_PASS || '').replace(/\s+/g, '')
+    : process.env.SMTP_PASS || '',
   SMTP_FROM: process.env.SMTP_FROM || process.env.SMTP_USER || '',
 
   // Every confirmed order is announced to this address.

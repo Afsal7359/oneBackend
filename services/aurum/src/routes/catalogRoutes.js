@@ -8,6 +8,7 @@ const { Product, Review, Order } = require('../models');
 const { requireCustomer } = require('../middlewares/auth');
 const { publicWriteLimiter } = require('../middlewares/security');
 const { getSettings } = require('../services/settingsService');
+const catalogCache = require('../utils/catalogCache');
 const { evaluateCoupon } = require('../services/pricingService');
 const emailService = require('../services/emailService');
 const { asyncHandler, str, int, num, email: cleanEmail, HttpError } = require('../utils/validate');
@@ -17,7 +18,9 @@ const strip = ({ _id, __v, ...rest }) => rest;
 router.get(
   '/products',
   asyncHandler(async (_req, res) => {
-    const data = await Product.find().sort({ is_featured: -1, created_at: -1 }).lean();
+    const data = await catalogCache.remember('products', () =>
+      Product.find().sort({ is_featured: -1, created_at: -1 }).lean()
+    );
     res.json({ success: true, data: data.map(strip) });
   })
 );
@@ -26,7 +29,9 @@ router.get(
   '/products/:slug',
   asyncHandler(async (req, res) => {
     const ref = str(req.params.slug, 200);
-    const data = await Product.findOne({ $or: [{ slug: ref }, { id: ref }] }).lean();
+    const data = await catalogCache.remember(`product:${ref}`, () =>
+      Product.findOne({ $or: [{ slug: ref }, { id: ref }] }).lean()
+    );
     if (!data) return res.status(404).json({ success: false, error: 'Product not found.' });
     res.json({ success: true, data: strip(data) });
   })
@@ -35,7 +40,7 @@ router.get(
 router.get(
   '/settings',
   asyncHandler(async (_req, res) => {
-    res.json({ success: true, data: await getSettings() });
+    res.json({ success: true, data: await catalogCache.remember('settings', getSettings) });
   })
 );
 
@@ -95,6 +100,7 @@ async function refreshProductRating(slug) {
     { slug },
     { $set: { rating: agg ? Math.round(agg.avg * 10) / 10 : 0, review_count: agg ? agg.count : 0 } }
   );
+  catalogCache.clear();
 }
 
 router.get(

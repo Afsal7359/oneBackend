@@ -70,6 +70,10 @@ const OrderSchema = new mongoose.Schema(
     discount: { type: Number, default: 0 },
     coupon_code: String,
     shipping_fee: { type: Number, default: 0 },
+    // Delivery option the customer picked at checkout (snapshot).
+    shipping_method: { _id: false, id: String, name: String, eta: String },
+    // Courier actually used; starts as the chosen option, the admin can change it at dispatch.
+    courier: String,
     tax: { type: Number, default: 0 },
     total: Number,
     payment_method: { type: String, enum: ['razorpay', 'cod'] },
@@ -179,6 +183,18 @@ const AdminUserSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Every image uploaded through the admin, so it can be reused from the media
+// library even before (or after) any product uses it.
+const MediaSchema = new mongoose.Schema(
+  {
+    url: { type: String, required: true, unique: true },
+    width: Number,
+    height: Number,
+    bytes: Number,
+  },
+  timestamps
+);
+
 const model = (name, schema) => mongoose.models[name] || mongoose.model(name, schema);
 
 module.exports = {
@@ -190,4 +206,5 @@ module.exports = {
   Review: model('Review', ReviewSchema),
   Otp: model('Otp', OtpSchema),
   AdminUser: model('AdminUser', AdminUserSchema),
+  Media: model('Media', MediaSchema),
 };
