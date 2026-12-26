@@ -86,7 +86,7 @@ function buildCustomerHtml(order) {
       <tr style="border-bottom:1px solid #1a3824;">
         <td style="padding:14px 12px;color:#f5f0e6;font-size:14px;">
           <strong style="color:#ecd897;">${e(item.name)}</strong><br>
-          <span style="color:#92a899;font-size:12px;">Pack size: ${e(item.size)}</span>
+          <span style="color:#92a899;font-size:12px;">${item.grade ? `Grade: ${e(item.grade)} · ` : ''}Pack size: ${e(item.size)}</span>
         </td>
         <td style="padding:14px 12px;text-align:center;color:#f5f0e6;font-size:14px;">${e(item.quantity)}</td>
         <td style="padding:14px 12px;text-align:right;color:#ecd897;font-weight:600;font-size:14px;">${inr(
@@ -173,7 +173,7 @@ function buildCustomerHtml(order) {
 
 function buildAdminHtml(order) {
   const itemsList = (order.items || [])
-    .map((i) => `<li><strong>${e(i.name)}</strong> (${e(i.size)}) × ${e(i.quantity)} — ${inr(i.price)}</li>`)
+    .map((i) => `<li><strong>${e(i.name)}</strong> (${e([i.grade, i.size].filter(Boolean).join(' · '))}) × ${e(i.quantity)} — ${inr(i.price)}</li>`)
     .join('');
   const tr = (label, value) =>
     `<tr style="border-bottom:1px solid #eee;"><td style="padding:8px 0;color:#666;width:40%;">${label}</td><td style="padding:8px 0;">${value}</td></tr>`;
@@ -206,7 +206,7 @@ function buildAdminHtml(order) {
 }
 
 function orderText(order) {
-  const lines = (order.items || []).map((i) => `- ${i.name} (${i.size}) x ${i.quantity} = ${inr(i.price * i.quantity)}`);
+  const lines = (order.items || []).map((i) => `- ${i.name} (${[i.grade, i.size].filter(Boolean).join(' · ')}) x ${i.quantity} = ${inr(i.price * i.quantity)}`);
   return [
     `Order #${order.id}`,
     `Customer: ${order.customer_name} <${order.customer_email}> ${order.customer_phone || ''}`,

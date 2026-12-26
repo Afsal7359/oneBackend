@@ -36,17 +36,44 @@ function productFields(body) {
   const slug = v.slugify(body.slug || name);
   if (!slug) throw new HttpError(400, 'Product slug is invalid.');
 
-  const sizes = Array.isArray(body.sizes_prices) ? body.sizes_prices.slice(0, 12) : [];
+  // Grades (optional): each needs a unique name; pack sizes are grouped by grade.
+  const grades = [];
+  for (const g of Array.isArray(body.grades) ? body.grades.slice(0, 10) : []) {
+    const gname = v.str(g?.name, 80);
+    if (!gname) continue;
+    if (grades.some((x) => x.name.toLowerCase() === gname.toLowerCase())) {
+      throw new HttpError(400, `Grade "${gname}" is listed twice.`);
+    }
+    grades.push({ name: gname, note: v.str(g?.note, 200) });
+  }
+  const gradeNames = new Set(grades.map((g) => g.name));
+
+  const sizes = Array.isArray(body.sizes_prices) ? body.sizes_prices.slice(0, 80) : [];
   const sizes_prices = sizes
     .map((s) => ({
+      grade: grades.length ? v.str(s?.grade, 80) : '',
       size: v.str(s?.size, 40),
       price: v.round2(v.num(s?.price, { min: 0, max: 1e7 })),
       stock: v.int(s?.stock, { min: 0, max: 1e6 }),
     }))
     .filter((s) => s.size);
   if (sizes_prices.length === 0) throw new HttpError(400, 'Add at least one pack size with a price.');
-  if (new Set(sizes_prices.map((s) => s.size)).size !== sizes_prices.length) {
-    throw new HttpError(400, 'Each pack size must be different.');
+  for (const s of sizes_prices) {
+    if (grades.length && !gradeNames.has(s.grade)) {
+      throw new HttpError(400, `Pack size ${s.size} must belong to one of the grades.`);
+    }
+  }
+  for (const g of grades) {
+    if (!sizes_prices.some((s) => s.grade === g.name)) {
+      throw new HttpError(400, `Add at least one pack size for grade "${g.name}".`);
+    }
+  }
+  const keys = sizes_prices.map((s) => `${s.grade}::${s.size.toLowerCase()}`);
+  if (new Set(keys).size !== keys.length) {
+    throw new HttpError(
+      400,
+      grades.length ? 'Each pack size must be different within a grade.' : 'Each pack size must be different.'
+    );
   }
 
   const imageUrl = v.url(body.imageUrl);
@@ -62,7 +89,9 @@ function productFields(body) {
     description: v.str(body.description, 5000),
     category: v.str(body.category, 80) || 'Whole Spices',
     origin: v.str(body.origin, 200),
-    grade: v.str(body.grade, 200),
+    // Headline grade badge; with several grades it defaults to the first one.
+    grade: v.str(body.grade, 200) || grades[0]?.name || '',
+    grades,
     harvest_year: v.str(body.harvest_year, 80),
     aroma_notes: v.strArray(body.aroma_notes, { maxItems: 12, maxLen: 60 }),
     imageUrl: images[0] || '',

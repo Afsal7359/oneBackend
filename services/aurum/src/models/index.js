@@ -24,9 +24,13 @@ const ProductSchema = new mongoose.Schema(
     images: [String],
     is_featured: { type: Boolean, default: false },
     stock_status: { type: String, default: 'In Stock' },
+    // Optional grades of the same product (e.g. "8mm Super Bold", "7mm Bold").
+    // When present, every pack size below belongs to one of them.
+    grades: [{ _id: false, name: { type: String, required: true }, note: String }],
     sizes_prices: [
       {
         _id: false,
+        grade: { type: String, default: '' }, // '' = product without grades
         size: { type: String, required: true },
         price: { type: Number, required: true, min: 0 },
         stock: { type: Number, default: 0 },
@@ -60,6 +64,7 @@ const OrderSchema = new mongoose.Schema(
         productId: String,
         slug: String,
         name: String,
+        grade: String,
         size: String,
         price: Number,
         quantity: Number,

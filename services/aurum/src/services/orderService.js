@@ -199,7 +199,16 @@ async function confirmOrder(orderId, payment) {
     await Product.updateOne(
       { id: item.productId },
       { $inc: { 'sizes_prices.$[opt].stock': -Number(item.quantity || 0) } },
-      { arrayFilters: [{ 'opt.size': item.size, 'opt.stock': { $type: 'number' } }] }
+      {
+        arrayFilters: [
+          {
+            'opt.size': item.size,
+            // graded products: only that grade's pack; others: packs without a grade
+            'opt.grade': item.grade ? item.grade : { $in: [null, ''] },
+            'opt.stock': { $type: 'number' },
+          },
+        ],
+      }
     ).catch((err) => console.error(`[order] stock update failed for ${item.productId}:`, err.message));
   }
   require('../utils/catalogCache').clear(); // stock changed

@@ -31,12 +31,13 @@ const DEFAULTS = {
   sensory_image_1: '/images/spices/cardamom.jpg',
   sensory_image_2: '/images/spices/pepper.jpg',
   sensory_image_3: '/images/spices/clove.jpg',
-  contact_email: 'concierge@keyaarspices.com',
-  contact_phone: '+91 98470 12345',
-  contact_address: 'Estate Office, Vandanmedu, Idukki District, Kerala — 685551, India',
-  company_name: 'Keyaar Plantations & Spices LLP',
-  fssai_license: '11323999000124',
-  spices_board_reg: 'CS/K1290/2024',
+  contact_email: 'keyaarspices@gmail.com',
+  contact_phone: '+91 79079 07799',
+  contact_address: 'Vellayamkudy P.O., Kattappana, Idukki, Kerala — 685515, India',
+  contact_map_url: 'https://maps.app.goo.gl/W7xCgtsFNzJqzLWS9',
+  company_name: 'Keyaar Premium Spices',
+  fssai_license: '21326177000990',
+  spices_board_reg: '',
   craft_step_1_title: 'Picked Ripe',
   craft_step_1_desc:
     'Pods, berries and buds are harvested exclusively when their essential oils and terpenes are at absolute seasonal saturation.',
@@ -91,6 +92,11 @@ function sanitizeSettings(input) {
   for (const key of Object.keys(DEFAULTS)) {
     if (!(key in src)) continue;
     if (key === 'shipping_options') out[key] = sanitizeShippingOptions(src[key]);
+    else if (key === 'contact_map_url') {
+      // Only real web links (Google Maps etc.); anything else is dropped.
+      const link = str(src[key], 500);
+      out[key] = /^https:\/\/[^\s"'<>]+$/i.test(link) ? link : '';
+    }
     else if (IMAGE_KEYS.has(key)) out[key] = url(src[key]);
     else if (NUMBER_KEYS[key]) out[key] = num(src[key], { ...NUMBER_KEYS[key], fallback: DEFAULTS[key] });
     else if (BOOL_KEYS.has(key)) out[key] = bool(src[key], DEFAULTS[key]);

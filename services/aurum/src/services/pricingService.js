@@ -60,6 +60,7 @@ async function priceCart(rawItems, couponCode, settings, shippingOptionId) {
 
   const wanted = rawItems.map((i) => ({
     ref: str(i?.productId || i?.slug, 120),
+    grade: str(i?.grade, 80),
     size: str(i?.size, 40),
     quantity: int(i?.quantity, { min: 1, max: MAX_QTY, fallback: 1 }),
   }));
@@ -70,15 +71,25 @@ async function priceCart(rawItems, couponCode, settings, shippingOptionId) {
   for (const w of wanted) {
     const product = products.find((p) => p.id === w.ref || p.slug === w.ref);
     if (!product) throw new HttpError(400, 'An item in your basket is no longer available. Please refresh your basket.');
-    const option = (product.sizes_prices || []).find((s) => s.size === w.size);
-    if (!option) throw new HttpError(400, `${product.name} is not available in ${w.size || 'that size'}.`);
+    const hasGrades = (product.grades || []).length > 0;
+    if (hasGrades && !w.grade) {
+      throw new HttpError(400, `Please choose a grade for ${product.name}. Refresh your basket and try again.`);
+    }
+    const option = (product.sizes_prices || []).find(
+      (s) => s.size === w.size && (hasGrades ? s.grade === w.grade : true)
+    );
+    if (!option) {
+      const what = [hasGrades ? w.grade : '', w.size].filter(Boolean).join(' ');
+      throw new HttpError(400, `${product.name} is not available in ${what || 'that option'}.`);
+    }
     if (product.stock_status === 'Out of Stock') throw new HttpError(400, `${product.name} is out of stock.`);
 
-    const key = `${product.id}::${option.size}`;
+    const key = `${product.id}::${option.grade || ''}::${option.size}`;
     const line = merged.get(key) || {
       productId: product.id,
       slug: product.slug,
       name: product.name,
+      grade: hasGrades ? option.grade : undefined,
       size: option.size,
       price: Number(option.price),
       quantity: 0,
@@ -95,8 +106,8 @@ async function priceCart(rawItems, couponCode, settings, shippingOptionId) {
       throw new HttpError(
         400,
         line.stock > 0
-          ? `Only ${line.stock} × ${line.name} (${line.size}) left in stock.`
-          : `${line.name} (${line.size}) is out of stock.`
+          ? `Only ${line.stock} × ${line.name} (${[line.grade, line.size].filter(Boolean).join(' · ')}) left in stock.`
+          : `${line.name} (${[line.grade, line.size].filter(Boolean).join(' · ')}) is out of stock.`
       );
     }
     delete line.stock;
